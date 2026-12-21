@@ -1,6 +1,7 @@
 #pragma once
 #include <albion/lib.h>
 #include <iostream>
+#include <variant>
 
 
 struct Trace
@@ -72,7 +73,6 @@ struct Breakpoint
 
 
 
-
 using Token = std::variant<u64, std::string>;
 
 // NOTE: order has to be the same as the variant decl
@@ -81,6 +81,21 @@ enum class token_type
     u64_t,
     str_t,
 };
+
+inline token_type read_type(const Token& token)
+{
+    return token_type(token.index());
+} 
+
+inline u64 read_token_u64(const Token& token)
+{
+    return std::get<u64>(token);
+}
+
+inline std::string read_token_str(const Token& token)
+{
+    return std::get<std::string>(token);
+}
 
 // basic tokenizer
 b32 tokenize(const std::string &line,std::vector<Token> &args);
@@ -92,61 +107,17 @@ class Debug
 {
 public:
 
-#ifdef DEBUG
     Debug();
     ~Debug();
     
-    template<typename... Args>
-    void write_logger(std::string x,Args... args)
-    {
-
-        if(log_enabled)
-        {
-            auto str = fmt::vformat(x,fmt::make_format_args(args...));
-            log_file << str << "\n";
-            log_file.flush();
-            #ifdef LOG_CONSOLE
-            std::cout << str << "\n";
-            #endif
-        }
-    }
-
-
     template<typename... Args>
     void print_console(std::string x,Args... args)
     {
         // assume SDL for now
         const auto str = fmt::vformat(x,fmt::make_format_args(args...));
-#ifdef FRONTEND_SDL
-        std::cout << str;
-#endif 
-
-#ifdef FRONTEND_IMGUI
-        console[console_idx] = str;
-        console_idx = (console_idx + 1) & (console.size() - 1);
-#endif
-    }
-
-#ifdef FRONTEND_IMGUI
-    void draw_console();
-#endif
-
-
-#else
-    void write_logger(std::string x,...) { UNUSED(x); }
-
-    template<typename... Args>
-    void print_console(std::string x,Args... args)
-    {
-        const auto str = fmt::vformat(x,fmt::make_format_args(args...));
         std::cout << str;
     }
 
-#ifdef FRONTEND_IMGUI
-    void draw_console() {}
-#endif
-
-#endif
     b32 invalid_command(const std::vector<Token>& args);
     void breakpoint(const std::vector<Token> &args);
     void set_break_internal(const std::vector<Token> &args, b32 watch);
@@ -166,6 +137,9 @@ public:
     void debug_input();
     b32 tokenize(const std::string &line,std::vector<Token> &tokens);
 
+    void log_debug(const std::vector<Token>& token);
+    void log_trace(const std::vector<Token>& token);
+    void log_info(const std::vector<Token>& token);
 
     void wake_up();
     void halt();
@@ -204,13 +178,8 @@ public:
 
     Trace trace;
 
-#ifdef FRONTEND_IMGUI
-    std::vector<std::string> console;
-    size_t console_idx = 0;
-#endif
-
 protected:
-#ifdef DEBUG
+
     // internal overrides
     virtual std::string disass_instr(u64 addr) = 0;
     virtual u64 get_instr_size(u64 addr) = 0;
@@ -219,7 +188,8 @@ protected:
 
     // NOTE: this must have a $pc value to read for impl read_pc()
     virtual b32 read_var(const std::string& name, u64* value_out) = 0;
-#endif
+
+    virtual void on_break() {}
 
     std::ofstream log_file;
     b32 log_full = false;
@@ -233,16 +203,3 @@ public:
     virtual u8 read_mem(u64 addr) = 0;
     virtual void write_mem(u64 addr, u8 v) = 0;
 };
-
-
-
-//----- logger macro definition ---
-// might be a less nasty way to ensure these drop away
-// when the debugger is not compiled into the code
-
-
-#ifdef DEBUG
-#define write_log(X,...) (X).write_logger(__VA_ARGS__)
-#else 
-#define write_log(X,...)
-#endif

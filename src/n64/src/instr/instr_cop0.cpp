@@ -1,3 +1,4 @@
+#include "n64/mem.h"
 #include <n64/n64.h>
 
 namespace nintendo64
@@ -20,6 +21,11 @@ void instr_COP0(N64 &n64, const Opcode &opcode)
 
 void instr_mtc0(N64 &n64, const Opcode &opcode)
 {
+    write_cop0(n64,sign_extend_mips<s64,s32>(n64.cpu.regs[opcode.rt]),opcode.rd); 
+}
+
+void instr_dmtc0(N64 &n64, const Opcode &opcode)
+{
     write_cop0(n64,n64.cpu.regs[opcode.rt],opcode.rd); 
 }
 
@@ -38,10 +44,20 @@ void instr_sc(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
+    const auto vaddr = n64.cpu.regs[base] + imm;
 
     if(n64.cpu.cop0.ll_bit)
     {
-        write_u32<debug>(n64,n64.cpu.regs[base] + imm,n64.cpu.regs[opcode.rt]);   
+        const auto phys_addr_opt = translate_aligned_addr_write<u32>(n64,vaddr);
+
+        if(!phys_addr_opt)
+        {
+            return;
+        }
+        
+        const auto phys_addr = *phys_addr_opt;
+
+        write_u32_physical<debug>(n64,phys_addr,n64.cpu.regs[opcode.rt]);   
     }
 
     n64.cpu.regs[opcode.rt] = n64.cpu.cop0.ll_bit;
@@ -53,25 +69,23 @@ void instr_scd(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
+    const auto vaddr = n64.cpu.regs[base] + imm;
 
     if(n64.cpu.cop0.ll_bit)
     {
-        write_u64<debug>(n64,n64.cpu.regs[base] + imm,n64.cpu.regs[opcode.rt]);
+        const auto phys_addr_opt = translate_aligned_addr_write<u64>(n64,vaddr);
+
+        if(!phys_addr_opt)
+        {
+            return;
+        }
+        
+        const auto phys_addr = *phys_addr_opt;
+
+        write_u64_physical<debug>(n64,phys_addr,n64.cpu.regs[opcode.rt]);
     }
 
     n64.cpu.regs[opcode.rt] = n64.cpu.cop0.ll_bit;
-}
-
-// tlb instrs
-// TODO: i think we can saftely ignore these until we actually try to access a tlb section?
-void instr_tlbwi(N64& n64, const Opcode &opcode)
-{
-    UNUSED(n64); UNUSED(opcode);
-}
-
-void instr_tlbp(N64& n64, const Opcode &opcode)
-{
-    UNUSED(n64); UNUSED(opcode);
 }
 
 void instr_eret(N64& n64, const Opcode& opcode)
@@ -80,11 +94,11 @@ void instr_eret(N64& n64, const Opcode& opcode)
 
     auto& cop0 = n64.cpu.cop0;
     auto& status = cop0.status;
-    auto& cause = cop0.cause;
 
     if(status.erl)
     {
-        assert(false);
+        write_pc(n64,cop0.error_epc);
+        status.erl = false;
     }
 
     else
@@ -92,8 +106,6 @@ void instr_eret(N64& n64, const Opcode& opcode)
         write_pc(n64,cop0.epc);
         status.exl = false;
     }
-
-    cause.branch_delay = false;
 
     n64.cpu.cop0.ll_bit = false;
 

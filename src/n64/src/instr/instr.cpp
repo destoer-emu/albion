@@ -4,24 +4,42 @@ namespace nintendo64
 {
 
 template<typename FUNC>
-void instr_branch(N64& n64, const Opcode& opcode, FUNC func)
+void instr_branch(N64& n64, const Opcode& opcode, branch_kind kind, FUNC func)
 {
-    if(func(n64,opcode))
+    // This has to happen before we write the RA
+    const auto cond = func(n64,opcode);
+
+    if(kind == branch_kind::linked)
+    {
+        // link unconditonally
+        n64.cpu.regs[beyond_all_repair::RA] = n64.cpu.pc_next;
+    }
+
+    if(cond)
     {
         const auto target = compute_branch_addr(n64.cpu.pc,opcode.imm);
 
-        write_pc(n64,target);
+        write_pc_delayed(n64,target);
     }
 }
 
 template<typename FUNC>
-void instr_branch_likely(N64& n64, const Opcode& opcode, FUNC func)
+void instr_branch_likely(N64& n64, const Opcode& opcode, branch_kind kind, FUNC func)
 {
-    if(func(n64,opcode))
+    // This has to happen before we write the RA
+    const auto cond = func(n64,opcode);
+
+    if(kind == branch_kind::linked)
+    {
+        // link unconditonally
+        n64.cpu.regs[beyond_all_repair::RA] = n64.cpu.pc_next;
+    }
+
+    if(cond)
     {
         const auto target = compute_branch_addr(n64.cpu.pc,opcode.imm);
 
-        write_pc(n64,target);
+        write_pc_delayed(n64,target);
     }
 
     // skip delay slot
@@ -30,6 +48,31 @@ void instr_branch_likely(N64& n64, const Opcode& opcode, FUNC func)
         skip_instr(n64.cpu);
     }   
 }
+
+template<typename T>
+std::optional<u64> translate_aligned_addr_read(N64& n64,u64 vaddr)
+{
+    if(vaddr & (sizeof(T) - 1))
+    {
+        address_error_exception(n64,vaddr,address_error::load);
+        return std::nullopt;
+    }
+
+    return translate_vaddr(n64,vaddr,tlb_access::read);
+}
+
+template<typename T>
+std::optional<u64> translate_aligned_addr_write(N64& n64,u64 vaddr)
+{
+    if(vaddr & (sizeof(T) - 1))
+    {
+        address_error_exception(n64,vaddr,address_error::store);
+        return std::nullopt;
+    }
+
+    return translate_vaddr(n64,vaddr,tlb_access::write);
+}
+
 
 }
 
@@ -93,9 +136,10 @@ void instr_addi(N64 &n64, const Opcode &opcode)
     const auto ans = sign_extend_mips<s64,s32>(u32(n64.cpu.regs[opcode.rs]) + imm);  
 
     // TODO: speed this up with builtins
-    if(did_overflow(s32(n64.cpu.regs[opcode.rs]),s32(imm),s32(ans)))
+    if(sadd_overflow(s32(n64.cpu.regs[opcode.rs]),s32(imm)))
     {
-        unimplemented("addi exception!");
+        standard_exception(n64,beyond_all_repair::ARITHMETIC_OVERFLOW);
+        return;
     }  
 
     else
@@ -113,9 +157,10 @@ void instr_daddi(N64 &n64, const Opcode &opcode)
     const s64 ans = n64.cpu.regs[opcode.rs] + imm;  
 
     // TODO: speed this up with builtins
-    if(did_overflow(s64(n64.cpu.regs[opcode.rs]),imm,ans))
+    if(sadd_overflow(s64(n64.cpu.regs[opcode.rs]),imm))
     {
-        unimplemented("daddi exception!");
+        standard_exception(n64,beyond_all_repair::ARITHMETIC_OVERFLOW);
+        return;
     }  
 
     else
@@ -158,29 +203,20 @@ void instr_jal(N64 &n64, const Opcode &opcode)
 
     n64.cpu.regs[beyond_all_repair::RA] = n64.cpu.pc_next;
 
-    write_pc(n64,target);
+    write_call(n64,target);
 }
 
 void instr_j(N64 &n64, const Opcode &opcode)
 {
     const auto target = get_target(opcode.op,n64.cpu.pc);
 
-    // trivial waitloop
-    if(target == n64.cpu.pc - 4)
-    {
-        while(!n64.cpu.interrupt && !n64.rdp.frame_done)
-        {
-            n64.scheduler.skip_to_event();
-        }
-    }
-
-    write_pc(n64,target);
+    write_pc_delayed(n64,target);
 }
 
 
 void instr_beql(N64 &n64, const Opcode &opcode)
 {
-    instr_branch_likely(n64,opcode,[](N64& n64, const Opcode& opcode)
+    instr_branch_likely(n64,opcode,branch_kind::normal,[](N64& n64, const Opcode& opcode)
     {
         return n64.cpu.regs[opcode.rs] == n64.cpu.regs[opcode.rt];
     });
@@ -188,7 +224,7 @@ void instr_beql(N64 &n64, const Opcode &opcode)
 
 void instr_blezl(N64 &n64, const Opcode &opcode)
 {
-    instr_branch_likely(n64,opcode,[](N64& n64, const Opcode& opcode)
+    instr_branch_likely(n64,opcode,branch_kind::normal,[](N64& n64, const Opcode& opcode)
     {
         return s64(n64.cpu.regs[opcode.rs]) <= 0;
     });
@@ -196,7 +232,7 @@ void instr_blezl(N64 &n64, const Opcode &opcode)
 
 void instr_bnel(N64 &n64, const Opcode &opcode)
 {
-    instr_branch_likely(n64,opcode,[](N64& n64, const Opcode& opcode)
+    instr_branch_likely(n64,opcode,branch_kind::normal,[](N64& n64, const Opcode& opcode)
     {
         return n64.cpu.regs[opcode.rs] != n64.cpu.regs[opcode.rt];
     });
@@ -205,7 +241,7 @@ void instr_bnel(N64 &n64, const Opcode &opcode)
 
 void instr_bne(N64 &n64, const Opcode &opcode)
 {
-    instr_branch(n64,opcode,[](N64& n64, const Opcode& opcode)
+    instr_branch(n64,opcode,branch_kind::normal,[](N64& n64, const Opcode& opcode)
     {
         return n64.cpu.regs[opcode.rs] != n64.cpu.regs[opcode.rt];
     });
@@ -213,7 +249,7 @@ void instr_bne(N64 &n64, const Opcode &opcode)
 
 void instr_beq(N64 &n64, const Opcode &opcode)
 {
-    instr_branch(n64,opcode,[](N64& n64, const Opcode& opcode)
+    instr_branch(n64,opcode,branch_kind::normal,[](N64& n64, const Opcode& opcode)
     {
         return n64.cpu.regs[opcode.rs] == n64.cpu.regs[opcode.rt];
     });
@@ -232,18 +268,39 @@ void instr_lb(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
+    const auto vaddr = n64.cpu.regs[base] + imm;
 
-    n64.cpu.regs[opcode.rt] = sign_extend_mips<s64,s8>(read_u8<debug>(n64,n64.cpu.regs[base] + imm));
+    const auto phys_addr_opt = translate_vaddr(n64,vaddr,tlb_access::read);
+
+    // invalid vaddr exception raised
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
+    n64.cpu.regs[opcode.rt] = sign_extend_mips<s64,s8>(read_u8_physical<debug>(n64,phys_addr));
 }
-
 
 template<const b32 debug>
 void instr_lw(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
+    const auto vaddr = n64.cpu.regs[base] + imm;
 
-    n64.cpu.regs[opcode.rt] = sign_extend_mips<s64,s32>(read_u32<debug>(n64,n64.cpu.regs[base] + imm));
+    const auto phys_addr_opt = translate_aligned_addr_read<u32>(n64,vaddr);
+
+    // invalid vaddr exception raised
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
+    n64.cpu.regs[opcode.rt] = sign_extend_mips<s64,s32>(read_u32_physical<debug>(n64,phys_addr));
 }
 
 template<const b32 debug>
@@ -251,8 +308,19 @@ void instr_ld(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
+    const auto vaddr = n64.cpu.regs[base] + imm;
 
-    n64.cpu.regs[opcode.rt] = read_u64<debug>(n64,n64.cpu.regs[base] + imm);
+    const auto phys_addr_opt = translate_aligned_addr_read<u64>(n64,vaddr);
+
+    // invalid vaddr exception raised
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
+    n64.cpu.regs[opcode.rt] = read_u64_physical<debug>(n64,phys_addr);
 }
 
 template<const b32 debug>
@@ -260,13 +328,23 @@ void instr_ldl(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
-    u64 addr = (n64.cpu.regs[base] + imm);
+    const u64 vaddr = (n64.cpu.regs[base] + imm);
 
-    const u32 offset = (addr & 7);
+    const auto phys_addr_opt = translate_vaddr(n64,vaddr,tlb_access::read);
+
+    // invalid vaddr exception raised
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
+    const u32 offset = (vaddr & 7);
     const u64 mask = u64(0xffff'ffff'ffff'ffff) << (offset * 8);
 
     // 'rotate' like an unaligned arm load
-    u64 v = read_u64<debug>(n64,addr) << (offset * 8);
+    u64 v = read_u64_physical<debug>(n64,phys_addr) << (offset * 8);
 
     // combine reg with load
     v = (v & mask) | (u64(n64.cpu.regs[opcode.rt]) & ~mask);
@@ -279,9 +357,20 @@ void instr_lwu(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
+    const auto vaddr = n64.cpu.regs[base] + imm;
+
+    const auto phys_addr_opt = translate_aligned_addr_read<u32>(n64,vaddr);
+
+    // invalid vaddr exception raised
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
 
     // not sign extended
-    n64.cpu.regs[opcode.rt] = read_u32<debug>(n64,n64.cpu.regs[base] + imm);
+    n64.cpu.regs[opcode.rt] = read_u32_physical<debug>(n64,phys_addr);
 }
 
 template<const b32 debug>
@@ -289,13 +378,23 @@ void instr_lwl(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
-    u64 addr = (n64.cpu.regs[base] + imm);
+    const u64 vaddr = (n64.cpu.regs[base] + imm);
 
-    const u32 offset = (addr & 3);
+    const u32 offset = (vaddr & 3);
     const u32 mask = u32(0xffff'ffff) << (offset * 8);
 
+    const auto phys_addr_opt = translate_vaddr(n64,vaddr,tlb_access::read);
+
+    // invalid vaddr exception raised
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
     // 'rotate' like an unaligned arm load
-    u32 v = read_u32<debug>(n64,addr) << (offset * 8);
+    u32 v = read_u32_physical<debug>(n64,phys_addr) << (offset * 8);
 
     // combine reg with load
     v = (v & mask) | (u32(n64.cpu.regs[opcode.rt]) & ~mask);
@@ -309,14 +408,24 @@ void instr_lwr(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
-    u64 addr = (n64.cpu.regs[base] + imm);
+    const u64 vaddr = (n64.cpu.regs[base] + imm);
 
     // right, so here 3 is identity
-    const u32 offset = 3 - (addr & 3);
+    const u32 offset = 3 - (vaddr & 3);
     const u32 mask = u32(0xffff'ffff) >> (offset * 8);
 
+    const auto phys_addr_opt = translate_vaddr(n64,vaddr,tlb_access::read);
+
+    // invalid vaddr exception raised
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
     // 'rotate' like an unaligned arm load
-    u32 v = read_u32<debug>(n64,addr) >> (offset * 8); 
+    u32 v = read_u32_physical<debug>(n64,phys_addr) >> (offset * 8); 
 
     // combine reg with load
     v = (v & mask) | (u32(n64.cpu.regs[opcode.rt]) & ~mask);
@@ -331,7 +440,18 @@ void instr_sw(N64 &n64, const Opcode &opcode)
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
 
-    write_u32<debug>(n64,n64.cpu.regs[base] + imm,n64.cpu.regs[opcode.rt]);
+    const u64 vaddr = n64.cpu.regs[base] + imm;
+    
+    const auto phys_addr_opt = translate_aligned_addr_write<u32>(n64,vaddr);
+
+    // invalid vaddr exception raised
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+    write_u32_physical<debug>(n64,phys_addr,n64.cpu.regs[opcode.rt]);
 }
 
 
@@ -340,19 +460,29 @@ void instr_swl(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
-    u64 addr = (n64.cpu.regs[base] + imm);
+    const u64 vaddr = (n64.cpu.regs[base] + imm);
 
-    const u32 offset = (addr & 3);
+    const u32 offset = (vaddr & 3);
     const u32 mask = u32(0xffff'ffff) >> (offset * 8);
 
     // 'rotate' like an unaligned arm load
     u32 v = u32(n64.cpu.regs[opcode.rt]) >> (offset * 8);
 
+    const auto phys_addr_opt = translate_vaddr(n64,vaddr,tlb_access::write);
+
+    // invalid vaddr exception raised
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
     // combine reg with load
-    v = (read_u32<debug>(n64,addr) & ~mask) | (v & mask);
+    v = (read_u32_physical<debug>(n64,phys_addr) & ~mask) | (v & mask);
 
     // sign extend ans back out;
-    write_u32<debug>(n64,addr,v);
+    write_u32_physical<debug>(n64,phys_addr,v);
 }
 
 template<const b32 debug>
@@ -360,19 +490,29 @@ void instr_swr(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
-    u64 addr = (n64.cpu.regs[base] + imm);
+    const u64 vaddr = (n64.cpu.regs[base] + imm);
 
-    const u32 offset = 3 - (addr & 3);
+    const u32 offset = 3 - (vaddr & 3);
     const u32 mask = u32(0xffff'ffff) << (offset * 8);
 
     // 'rotate' like an unaligned arm load
     u32 v = u32(n64.cpu.regs[opcode.rt]) << (offset * 8);
 
+    const auto phys_addr_opt = translate_vaddr(n64,vaddr,tlb_access::write);
+
+    // invalid vaddr exception raised
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
     // combine reg with load
-    v = (read_u32<debug>(n64,addr) & ~mask) | (v & mask);
+    v = (read_u32_physical<debug>(n64,phys_addr) & ~mask) | (v & mask);
 
     // sign extend ans back out;
-    write_u32<debug>(n64,addr,v);
+    write_u32_physical<debug>(n64,phys_addr,v);
 }
 
 template<const b32 debug>
@@ -380,8 +520,18 @@ void instr_sh(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
+    const auto vaddr = n64.cpu.regs[base] + imm;
 
-    write_u16<debug>(n64,n64.cpu.regs[base] + imm,n64.cpu.regs[opcode.rt]);
+    const auto phys_addr_opt = translate_aligned_addr_write<u16>(n64,vaddr);
+
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
+    write_u16_physical<debug>(n64,phys_addr,n64.cpu.regs[opcode.rt]);
 }
 
 template<const b32 debug>
@@ -389,8 +539,18 @@ void instr_sd(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
+    const auto vaddr = n64.cpu.regs[base] + imm;
 
-    write_u64<debug>(n64,n64.cpu.regs[base] + imm,n64.cpu.regs[opcode.rt]);
+    const auto phys_addr_opt = translate_aligned_addr_write<u64>(n64,vaddr);
+
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
+    write_u64_physical<debug>(n64,phys_addr,n64.cpu.regs[opcode.rt]);
 }
 
 template<const b32 debug>
@@ -398,19 +558,29 @@ void instr_sdl(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
-    u64 addr = (n64.cpu.regs[base] + imm);
+    const u64 vaddr = (n64.cpu.regs[base] + imm);
 
-    const u64 offset = (addr & 7);
+    const auto phys_addr_opt = translate_vaddr(n64,vaddr,tlb_access::write);
+
+    // invalid vaddr exception raised
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
+    const u64 offset = (vaddr & 7);
     const u64 mask = u64(0xffff'ffff'ffff'ffff) >> (offset * 8);
 
     // 'rotate' like an unaligned arm load
     u64 v = n64.cpu.regs[opcode.rt] >> (offset * 8);
 
     // combine reg with load
-    v = (read_u64<debug>(n64,addr) & ~mask) | (v & mask);
+    v = (read_u64_physical<debug>(n64,phys_addr) & ~mask) | (v & mask);
 
     // sign extend ans back out;
-    write_u64<debug>(n64,addr,v);
+    write_u64_physical<debug>(n64,phys_addr,v);
 }
 
 template<const b32 debug>
@@ -418,19 +588,29 @@ void instr_sdr(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
-    u64 addr = (n64.cpu.regs[base] + imm);
+    const u64 vaddr = (n64.cpu.regs[base] + imm);
 
-    const u32 offset = 7 - (addr & 7);
-    const u32 mask = u64(0xffff'ffff'ffff'ffff) << (offset * 8);
+    const auto phys_addr_opt = translate_vaddr(n64,vaddr,tlb_access::write);
+
+    // invalid vaddr exception raised
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
+    const u64 offset = 7 - (vaddr & 7);
+    const u64 mask = u64(0xffff'ffff'ffff'ffff) << (offset * 8);
 
     // 'rotate' like an unaligned arm load
     u64 v = n64.cpu.regs[opcode.rt] << (offset * 8);
 
     // combine reg with load
-    v = (read_u64<debug>(n64,addr) & ~mask) | (v & mask);
+    v = (read_u64_physical<debug>(n64,phys_addr) & ~mask) | (v & mask);
 
     // sign extend ans back out;
-    write_u64<debug>(n64,addr,v);
+    write_u64_physical<debug>(n64,phys_addr,v);
 }
 
 template<const b32 debug>
@@ -438,14 +618,21 @@ void instr_ll(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
+    const u64 vaddr = n64.cpu.regs[base] + imm;
 
-    const u64 addr = n64.cpu.regs[base] + imm;
-    const u64 paddr = remap_addr(n64,addr);
+    const auto phys_addr_opt = translate_aligned_addr_read<u32>(n64,vaddr);
 
-    n64.cpu.cop0.load_linked = paddr >> 4;
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
+    n64.cpu.cop0.load_linked = phys_addr >> 4;
     n64.cpu.cop0.ll_bit = true;
 
-    n64.cpu.regs[opcode.rt] = sign_extend_mips<s64,s32>(read_u32<debug>(n64,addr));
+    n64.cpu.regs[opcode.rt] = sign_extend_mips<s64,s32>(read_u32_physical<debug>(n64,phys_addr));
 }
 
 template<const b32 debug>
@@ -453,14 +640,21 @@ void instr_lld(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
+    const u64 vaddr = n64.cpu.regs[base] + imm;
+    
+    const auto phys_addr_opt = translate_aligned_addr_read<u64>(n64,vaddr);
 
-    const u64 addr = n64.cpu.regs[base] + imm;
-    const u64 paddr = remap_addr(n64,addr);
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
 
-    n64.cpu.cop0.load_linked = paddr >> 4;
+    const auto phys_addr = *phys_addr_opt;
+
+    n64.cpu.cop0.load_linked = phys_addr >> 4;
     n64.cpu.cop0.ll_bit = true;
 
-    n64.cpu.regs[opcode.rt] = read_u64<debug>(n64,addr);
+    n64.cpu.regs[opcode.rt] = read_u64_physical<debug>(n64,phys_addr);
 }
 
 template<const b32 debug>
@@ -468,14 +662,24 @@ void instr_ldr(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
-    u64 addr = (n64.cpu.regs[base] + imm);
+    const u64 vaddr = (n64.cpu.regs[base] + imm);
+
+    const auto phys_addr_opt = translate_vaddr(n64,vaddr,tlb_access::read);
+
+    // invalid vaddr exception raised
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
 
     // right, so here 3 is identity
-    const u32 offset = 7 - (addr & 7);
+    const u32 offset = 7 - (vaddr & 7);
     const u64 mask = u64(0xffff'ffff'ffff'ffff) >> (offset * 8);
 
     // 'rotate' like an unaligned arm load
-    u64 v = read_u64<debug>(n64,addr) >> (offset * 8); 
+    u64 v = read_u64_physical<debug>(n64,phys_addr) >> (offset * 8); 
 
     // combine reg with load
     v = (v & mask) | (u64(n64.cpu.regs[opcode.rt]) & ~mask);
@@ -489,8 +693,19 @@ void instr_lbu(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
+    const auto vaddr = n64.cpu.regs[base] + imm;
 
-    n64.cpu.regs[opcode.rt] = read_u8<debug>(n64,n64.cpu.regs[base] + imm);
+    const auto phys_addr_opt = translate_vaddr(n64,vaddr,tlb_access::read);
+
+    // invalid vaddr exception raised
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
+    n64.cpu.regs[opcode.rt] = read_u8_physical<debug>(n64,phys_addr);
 }
 
 template<const b32 debug>
@@ -498,8 +713,19 @@ void instr_sb(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
+    const auto vaddr = n64.cpu.regs[base] + imm;
 
-    write_u8<debug>(n64,n64.cpu.regs[base] + imm,n64.cpu.regs[opcode.rt]);
+    const auto phys_addr_opt = translate_vaddr(n64,vaddr,tlb_access::write);
+
+    // invalid vaddr exception raised
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
+    write_u8_physical<debug>(n64,phys_addr,n64.cpu.regs[opcode.rt]);
 }
 
 template<const b32 debug>
@@ -507,8 +733,18 @@ void instr_lhu(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
+    const auto vaddr = n64.cpu.regs[base] + imm;
 
-    n64.cpu.regs[opcode.rt] = read_u16<debug>(n64,n64.cpu.regs[base] + imm);
+    const auto phys_addr_opt = translate_aligned_addr_read<u16>(n64,vaddr);
+
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
+    n64.cpu.regs[opcode.rt] = read_u16_physical<debug>(n64,phys_addr);
 }
 
 template<const b32 debug>
@@ -516,14 +752,24 @@ void instr_lh(N64 &n64, const Opcode &opcode)
 {
     const auto base = opcode.rs;
     const auto imm = sign_extend_mips<s64,s16>(opcode.imm);
+    const auto vaddr = n64.cpu.regs[base] + imm;
 
-    n64.cpu.regs[opcode.rt] = sign_extend_mips<s64,s16>(read_u16<debug>(n64,n64.cpu.regs[base] + imm));
+    const auto phys_addr_opt = translate_aligned_addr_read<u16>(n64,vaddr);
+
+    if(!phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto phys_addr = *phys_addr_opt;
+
+    n64.cpu.regs[opcode.rt] = sign_extend_mips<s64,s16>(read_u16_physical<debug>(n64,phys_addr));
 }
 
 
 void instr_bgtz(N64 &n64, const Opcode &opcode)
 {
-    instr_branch(n64,opcode,[](N64& n64, const Opcode& opcode)
+    instr_branch(n64,opcode,branch_kind::normal,[](N64& n64, const Opcode& opcode)
     {
         return s64(n64.cpu.regs[opcode.rs]) > 0;
     });
@@ -531,7 +777,7 @@ void instr_bgtz(N64 &n64, const Opcode &opcode)
 
 void instr_blez(N64& n64, const Opcode& opcode)
 {
-    instr_branch(n64,opcode,[](N64& n64, const Opcode& opcode)
+    instr_branch(n64,opcode,branch_kind::normal,[](N64& n64, const Opcode& opcode)
     {
         return s64(n64.cpu.regs[opcode.rs]) <= 0;
     });
@@ -539,7 +785,7 @@ void instr_blez(N64& n64, const Opcode& opcode)
 
 void instr_bgtzl(N64& n64, const Opcode& opcode)
 {
-    instr_branch_likely(n64,opcode,[](N64& n64, const Opcode& opcode)
+    instr_branch_likely(n64,opcode,branch_kind::normal,[](N64& n64, const Opcode& opcode)
     {
         return s64(n64.cpu.regs[opcode.rs]) > 0;
     }); 

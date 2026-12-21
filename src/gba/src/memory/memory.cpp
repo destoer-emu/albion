@@ -67,7 +67,10 @@ void Mem::init(std::string filename)
     this->filename = filename;
 
     // read out rom
-    read_bin(filename,rom);
+    if(!read_bin(filename,rom))
+    {
+        throw std::runtime_error("Could not read rom");
+    }
 
     std::fill(board_wram.begin(),board_wram.end(),0);
     std::fill(chip_wram.begin(),chip_wram.end(),0);
@@ -129,7 +132,10 @@ void Mem::init(std::string filename)
         {
             const auto save_name = get_save_file_name(filename);
 
-            read_bin(save_name,sram);
+            if(!read_bin(save_name,sram))
+            {
+                spdlog::error("Could not read sram");
+            }
             break;
         }
 
@@ -138,7 +144,10 @@ void Mem::init(std::string filename)
             std::fill(sram.begin(),sram.end(),0xff);
             const auto save_name = get_save_file_name(filename);
 
-            read_bin(save_name,sram);
+            if(!read_bin(save_name,sram))
+            {
+                spdlog::error("Could not read eeprom");
+            }
 
             addr_size = -1;
             state = eeprom_state::ready;
@@ -171,7 +180,10 @@ void Mem::init(std::string filename)
     frame_count = 0;
 
     // read and copy in the bios rom
-    read_bin("GBA.BIOS",bios_rom);
+    if(!read_bin("GBA.BIOS",bios_rom))
+    {
+        throw std::runtime_error("Could not read bios");
+    }
     //read_bin("gba_bios.bin",bios_rom);
 
     if(bios_rom.size() != 0x4000)
@@ -322,14 +334,20 @@ void Mem::save_cart_ram()
         case save_type::sram:
         {
             const auto save_name = get_save_file_name(filename);
-            write_bin(save_name,sram);
+            if(!write_bin(save_name,sram))
+            {
+                spdlog::error("Could not save sram");
+            }
             break;
         }
 
         case save_type::eeprom:
         {
             const auto save_name = get_save_file_name(filename);
-            write_bin(save_name,sram);            
+            if(!write_bin(save_name,sram))
+            {
+                spdlog::error("Could not save eeprom");
+            }           
             break;
         }
     }    
@@ -1352,13 +1370,13 @@ template<typename access_type>
 access_type Mem::read_memt(u32 addr)
 {
     const auto v = read_memt_no_debug<access_type>(addr);
-#ifdef DEBUG
+
     if(debug.breakpoint_hit(addr,v,break_type::read))
     {
-        write_log(debug,"read breakpoint hit at {:08x}:{:08x}:{:08x}",addr,v,cpu.pc_actual);
+        debug.print_console("read breakpoint hit at {:08x}:{:08x}:{:08x}\n",addr,v,cpu.pc_actual);
         debug.halt();
     }
-#endif
+
     return v;
 }
 
@@ -1641,13 +1659,12 @@ void Mem::write_memt_no_debug(u32 addr, access_type v)
 template<typename access_type>
 void Mem::write_memt(u32 addr,access_type v)
 {
-#ifdef DEBUG
     if(debug.breakpoint_hit(addr,v,break_type::write))
     {
-        write_log(debug,"write breakpoint hit at {:08x}:{:08x}:{:08x}",addr,v,cpu.pc_actual);
+        debug.print_console("write breakpoint hit at {:08x}:{:08x}:{:08x}",addr,v,cpu.pc_actual);
         debug.halt();
     }   
-#endif
+
     write_memt_no_debug(addr,v);
     open_bus_value = v;
 }

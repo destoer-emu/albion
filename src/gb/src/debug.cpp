@@ -5,7 +5,6 @@
 // do we need a seperate map (i would rather not have two lookups as they are slow)
 // do we need to roll our own address decoder to store entries?
 
-#ifdef DEBUG
 namespace gameboy
 {
 
@@ -48,7 +47,7 @@ void GBDebug::regs(const std::vector<Token> &args)
 
 void GBDebug::step_internal()
 {
-    gb.cpu.exec_instr_no_debug();
+    gb.cpu.exec_instr<false>();
     halt();
 }
 
@@ -107,5 +106,3 @@ b32 GBDebug::read_var(const std::string &name, u64* out)
 }
 
 }
-
-#endif

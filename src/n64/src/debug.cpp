@@ -1,7 +1,6 @@
 
 #include <n64/n64.h>
 
-#ifdef DEBUG
 namespace nintendo64
 {
 
@@ -64,7 +63,7 @@ void N64Debug::step(const std::vector<Token> &args)
 
 std::string N64Debug::disass_instr(u64 addr)
 {
-    const u32 opcode = read_u32<false>(n64,addr);
+    const u32 opcode = read_mem_raw<u32>(n64,addr);
 
     const Opcode op = beyond_all_repair::make_opcode(opcode);  
 
@@ -87,12 +86,12 @@ u64 N64Debug::get_instr_size(u64 addr)
 
 u8 N64Debug::read_mem(u64 addr)
 {
-    return read_u8<false>(n64,addr);
+    return read_mem_raw<u8>(n64,addr);
 }
 
 void N64Debug::write_mem(u64 addr, u8 v)
 {
-    write_u8<false>(n64,addr,v);
+    write_mem_raw<u8>(n64,addr,v);
 }
 
 void N64Debug::change_breakpoint_enable(bool enable)
@@ -129,5 +128,36 @@ b32 N64Debug::read_var(const std::string &name, u64* out)
     return success;
 }
 
+void print_func_disass(N64& n64, u64 target)
+{
+    beyond_all_repair::Config config;
+    config.print_addr = true;
+    config.print_opcodes = true;
+
+    auto& func = beyond_all_repair::add_func_no_context(n64.program,target);
+    beyond_all_repair::disassemble_func(n64.program,func);
+    beyond_all_repair::print_console_func_mips(n64.program,func,config,n64.cpu.pc);
+
+    // Don't want this hanging around
+    beyond_all_repair::clear_references(n64.program);
 }
-#endif
+
+void N64Debug::disass_func(const std::vector<Token> &args)
+{
+    u64 target = last_call;
+
+    if(args.size() >= 2 && read_type(args[1]) == token_type::u64_t)
+    {
+        target = read_token_u64(args[1]);
+    }
+
+
+    print_func_disass(n64,target);
+}
+
+void N64Debug::on_break()
+{
+    // print_func_disass(n64,n64.cpu.pc_fetch);
+}
+
+}

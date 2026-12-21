@@ -50,6 +50,7 @@ void reset_cpu(N64 &n64)
     cpu.cop1 = {};
 
     cpu.pc = 0xA4000040;
+    cpu.pc_fetch = cpu.pc;
     cpu.pc_next = cpu.pc + 4; 
 
     insert_count_event(n64);
@@ -59,7 +60,7 @@ void reset_cpu(N64 &n64)
 void cycle_tick(N64 &n64, u32 cycles)
 {
     n64.scheduler.delay_tick(cycles);
-    n64.cpu.cop0.updateRandom();
+    update_random(n64.cpu.cop0);
 }
 
 
@@ -67,28 +68,53 @@ void cycle_tick(N64 &n64, u32 cycles)
 
 template<const b32 debug>
 void step(N64 &n64)
-{
-    const u32 op = read_u32<debug>(n64,n64.cpu.pc);
+{   
+    const branch_delay_state branch_delay_next[] = 
+    {
+        branch_delay_state::during,
+        branch_delay_state::end,
+        branch_delay_state::end,
+    };
 
-#ifdef DEBUG 
+    n64.cpu.branch_delay = branch_delay_next[u32(n64.cpu.branch_delay)];
+
+    n64.cpu.pc_fetch = n64.cpu.pc;
+
+    if((n64.cpu.pc & 3) != 0)
+    {
+        address_error_exception(n64,n64.cpu.pc_fetch,address_error::load);
+        return;
+    }
+
+    const auto pc_phys_addr_opt = translate_vaddr(n64,n64.cpu.pc_fetch,tlb_access::read);
+
+    // invalid vaddr exception raised
+    if(!pc_phys_addr_opt) 
+    {
+        return;
+    }
+
+    const auto pc_phys_addr = *pc_phys_addr_opt;
+    
+    const u32 op = read_u32_physical<debug>(n64,pc_phys_addr);
+
     if constexpr(debug)
     {
-        if(n64.debug.breakpoint_hit(u32(n64.cpu.pc),op,break_type::execute))
+        if(n64.debug.breakpoint_hit(u32(pc_phys_addr),op,break_type::execute))
         {
             // halt until told otherwhise :)
-            write_log(n64.debug,"[DEBUG] execute breakpoint hit ({:x}:{:x})",n64.cpu.pc,op);
+            n64.debug.print_console("execute breakpoint hit ({:x}:{:x})\n",n64.cpu.pc,op);
             n64.debug.halt();
             return;
         }
-    }    
-#endif
+    }
+
+    skip_instr(n64.cpu);
 
     const Opcode opcode = beyond_all_repair::make_opcode(op);
 
-    //std::cout << fmt::format("{:16x}: {}\n",n64.cpu.pc,disass_n64(n64,op,n64.cpu.pc_next));
+    // std::cout << fmt::format("{:16x}: {}\n",n64.cpu.pc,disass_n64(n64,opcode,n64.cpu.pc_next));
     
-    skip_instr(n64.cpu);
-
     // call the instr handler
     //const u32 offset = beyond_all_repair::get_opcode_type(opcode.op);
     const u32 offset = beyond_all_repair::calc_base_table_offset(opcode);
@@ -107,7 +133,7 @@ void write_pc(N64 &n64, u64 pc)
 {
     if((pc & 0b11) != 0)
     {
-        unimplemented("pc address exception");
+        spdlog::warn("PC address invalid {:x}",pc);
     }
 
     n64.debug.trace.add(n64.cpu.pc,pc);	
@@ -115,16 +141,23 @@ void write_pc(N64 &n64, u64 pc)
     n64.cpu.pc_next = pc;
 }
 
+void write_pc_delayed(N64& n64, u64 pc)
+{
+    write_pc(n64,pc);
+    n64.cpu.branch_delay = branch_delay_state::start;
+}
+
+void write_call(N64 &n64, u64 pc)
+{
+    write_pc_delayed(n64,pc);
+    n64.debug.last_call = pc;
+}
+
+
 void skip_instr(Cpu &cpu)
 {
     cpu.pc = cpu.pc_next;
     cpu.pc_next += beyond_all_repair::MIPS_INSTR_SIZE;
-}
-
-
-b32 in_delay_slot(Cpu& cpu)
-{
-    return cpu.pc + beyond_all_repair::MIPS_INSTR_SIZE != cpu.pc_next;
 }
 
 }

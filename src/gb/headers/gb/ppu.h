@@ -80,7 +80,7 @@ struct Ppu
 
     // save states
     void save_state(std::ofstream &fp);
-    void load_state(std::ifstream &fp);
+    dtr_res load_state(std::ifstream &fp);
 
 
     // display viewer
@@ -111,6 +111,7 @@ struct Ppu
     mask_mode mask_en;
 
     Cpu &cpu;
+    Debug& debug;
     Memory &mem;
     GameboyScheduler &scheduler;    
 

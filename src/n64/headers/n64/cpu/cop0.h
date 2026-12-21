@@ -29,7 +29,7 @@ struct Cause
 {
     u32 exception_code = 0;
     u8 pending = 0;
-    u32 coprocessor_error = 0b11;
+    u32 coprocessor_error = 0;
     b32 branch_delay = 0;
 };
 
@@ -38,27 +38,28 @@ struct EntryHi
     // entry hi
     u32 vpn2 = 0;
     u32 asid = 0;
+    u32 region = 0;
 };
 
 struct EntryLo
 {
     u32 pfn = 0;
     u32 c = 0;
-    b32 d = 0;
-    b32 v = 0;
-    b32 g = 0;
+    u32 d = 0;
+    u32 v = 0;
+    u32 g = 0;
 };
 
 struct Index
 {
-    b32 p;
-    u32 idx;
+    b32 p = 0;
+    u32 idx = 0;
 };
 
 struct Context
 {
     u32 bad_vpn2 = 0;
-    u32 pte_base = 0;
+    u64 pte_base = 0;
 };
 
 struct Config {
@@ -70,26 +71,25 @@ struct Config {
 };
 
 struct WatchLo {
-    u32 paddr0;
-    u8 read;
-    u8 write;
+    u32 paddr0 = 0;
+    u8 read = 0;
+    u8 write = 0;
 };
 
 struct WatchHi {
-    u8 paddr1;
+    u8 paddr1 = 0;
 };
 
-struct XConfig {
-    u32 pte;
-    u8 r;
-    u32 bad_vpn;
+struct XContext {
+    u32 pte = 0;
+    u8 region = 0;
+    u32 bad_vpn2 = 0;
 };
 
 // TODO: factor these into structs
 struct Cop0
 {
     // cp0 regs
-
     Status status;
 
     // cp0 cuase
@@ -129,11 +129,11 @@ struct Cop0
 
     u8 parity = 0;
 
-    XConfig xconfig;
+    XContext xcontext;
 
     u32 load_linked = ~0u;
 
-    void updateRandom();
+    u64 unused_reg = 0;
 };
 
 static constexpr u32 COUNT_BIT = 7;

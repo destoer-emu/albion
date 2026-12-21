@@ -1,29 +1,11 @@
 #include <albion/debug.h>
 
 
-token_type read_type(const Token& token)
-{
-    return token_type(token.index());
-} 
-
-u64 read_u64(const Token& token)
-{
-    return std::get<u64>(token);
-}
-
-std::string read_str(const Token& token)
-{
-    return std::get<std::string>(token);
-}
-
 // wake the instance up
 void Debug::wake_up()
 {
     halted = false;
 }
-
-
-#ifdef DEBUG
 
 // TODO: add memory searching
 
@@ -64,7 +46,7 @@ b32 Debug::breakpoint_hit_internal(u64 addr, u64 value, break_type type)
 
         if(breakpoints_enabled && !b.watch)
         {
-            print_console("[{:x}]:{} breakpoint hit at {:x}:{:x}\n",read_pc(),u32(type),addr,value);
+            print_console("[{:x}]: {} breakpoint hit at {:x}:{:x}\n",read_pc(),u32(type),addr,value);
         }
 
         // this is a watchpoint we just want to print to the console
@@ -72,7 +54,7 @@ b32 Debug::breakpoint_hit_internal(u64 addr, u64 value, break_type type)
         else if(watchpoints_enabled && b.watch)
         {
             //print_watchpoint(b);
-            print_console("[{:x}]:{} watch hit at {:x}:{:x}\n",read_pc(),u32(type),addr,value);
+            print_console("[{:x}]: {} watch hit at {:x}:{:x}\n",read_pc(),u32(type),addr,value);
             return false;
         }
     }
@@ -157,69 +139,12 @@ Debug::Debug()
         exit(1);
     }
     disable_everything();
-
-#ifdef FRONTEND_IMGUI
-    console.resize(256);
-    assert((console.size() & (console.size() - 1)) == 0);
-#endif
 }
 
 Debug::~Debug()
 {
     log_file.close();
 }
-
-#ifdef FRONTEND_IMGUI
-#include <frontend/imgui/imgui_window.h>
-
-void Debug::draw_console()
-{
-    ImGui::BeginChild("console_child",ImVec2(0, 350), true);
-
-    static b32 update = false;
-
-    for (size_t i = 0; i < console.size(); i++)
-    {         
-        const auto str = console[(i+console_idx) & (console.size() - 1)];
-        ImGui::Text("%s",str.c_str());
-    }
-    
-    if(update)
-    {
-        update = false;
-        ImGui::SetScrollHereY(1.0f);
-    }
-
-
-
-    ImGui::EndChild();
-
-    static char input[128] = "";
-
-    if(ImGui::InputText("##console-text-input", input, IM_ARRAYSIZE(input),ImGuiInputTextFlags_EnterReturnsTrue))
-    {
-        if(*input)
-        {
-            print_console("$ {}\n",input);
-            std::vector<Token> args;
-            if(!tokenize(input,args))
-            {
-                // TODO: provide better error reporting
-                print_console("one or more args is invalid");
-            }
-            
-            execute_command(args);
-            *input = '\0';
-        }
-        // keep in text box after input
-        ImGui::SetKeyboardFocusHere(-1);
-
-        // scroll to bottom after command
-        update = true;
-    }
-}
-
-#endif
 
 // console impl
 
@@ -236,7 +161,7 @@ void Debug::print_mem(const std::vector<Token> &args)
 
     if(read_type(args[1]) == token_type::u64_t)
     {
-        addr = read_u64(args[1]);
+        addr = read_token_u64(args[1]);
     }
 
     else
@@ -256,7 +181,7 @@ void Debug::print_mem(const std::vector<Token> &args)
         int n;
         if(read_type(args[2]) == token_type::u64_t)
         {
-            n = read_u64(args[2]);
+            n = read_token_u64(args[2]);
         }
 
         else
@@ -404,7 +329,7 @@ void Debug::disass_internal(const std::vector<Token> &args)
 
     if(read_type(args[1]) == token_type::u64_t)
     {
-        addr = read_u64(args[1]);
+        addr = read_token_u64(args[1]);
     }
 
     else
@@ -424,7 +349,7 @@ void Debug::disass_internal(const std::vector<Token> &args)
         int n;
         if(read_type(args[2]) == token_type::u64_t)
         {
-            n = read_u64(args[2]);
+            n = read_token_u64(args[2]);
         }
 
         else
@@ -453,11 +378,11 @@ void Debug::set_break_internal(const std::vector<Token> &args, b32 watch)
 
     if(read_type(args[1]) != token_type::u64_t)
     {
-        print_console("expected int got string: {}\n",read_str(args[1]));
+        print_console("expected int got string: {}\n",read_token_str(args[1]));
         return;
     }
 
-    const auto addr = read_u64(args[1]);
+    const auto addr = read_token_u64(args[1]);
 
     b32 r = false;
     b32 w = false;
@@ -471,14 +396,14 @@ void Debug::set_break_internal(const std::vector<Token> &args, b32 watch)
     {
         if(read_type(args[2]) == token_type::u64_t)
         {
-            value = read_u64(args[2]);
+            value = read_token_u64(args[2]);
             value_enabled = true;
         }
 
         // type set
         else
         {
-            const auto literal = read_str(args[2]);
+            const auto literal = read_token_str(args[2]);
 
             for(const auto c: literal)
             {
@@ -502,13 +427,13 @@ void Debug::set_break_internal(const std::vector<Token> &args, b32 watch)
                 // last is value and previous was type set
                 if(read_type(args[3]) == token_type::u64_t)
                 {
-                    value = read_u64(args[3]);
+                    value = read_token_u64(args[3]);
                     value_enabled = true;
                 }
 
                 else
                 {
-                    print_console("expected int got string: {}\n",read_str(args[3]));
+                    print_console("expected int got string: {}\n",read_token_str(args[3]));
                     return;
                 }
             }
@@ -686,6 +611,25 @@ b32 decode_imm(const std::string &line, uint32_t &i,std::string &literal)
     return success;
 }
 
+void Debug::log_trace(const std::vector<Token>& token)
+{
+    UNUSED(token);
+    spdlog::set_level(spdlog::level::trace);
+}
+
+void Debug::log_debug(const std::vector<Token>& token) 
+{
+    UNUSED(token);
+    spdlog::set_level(spdlog::level::debug);
+}
+
+void Debug::log_info(const std::vector<Token>& token) 
+{
+    UNUSED(token);
+    spdlog::set_level(spdlog::level::info);
+}
+
+
 b32 Debug::tokenize(const std::string &line,std::vector<Token> &tokens)
 {
     tokens.clear();
@@ -783,7 +727,9 @@ b32 Debug::invalid_command(const std::vector<Token>& args)
 
 void Debug::debug_input()
 {
-    print_console("break at {:16x}\n",read_pc());
+    print_console("break into debugger at {:016x}\n",read_pc());
+    on_break();
+    
     std::string line = "";
 
 
@@ -817,5 +763,3 @@ u64 Debug::read_pc()
 
     return pc;
 }
-
-#endif

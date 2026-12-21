@@ -2,18 +2,6 @@
 #include "playback.h"
 #include <algorithm>
 
-#ifdef AUDIO_SDL
-
-
-#define SDL_MAIN_HANDLED
-#ifdef _WIN32
-#include <SDL.H>
-#else
-#include <SDL2/SDL.h>
-#endif
-
-// legacy interface
-static constexpr SDL_AudioDeviceID dev = 1;
 
 void Playback::init(AudioBuffer& buffer) noexcept
 {
@@ -23,13 +11,12 @@ void Playback::init(AudioBuffer& buffer) noexcept
 	memset(&audio_spec,0,sizeof(audio_spec));
 
 	audio_spec.freq = AUDIO_BUFFER_SAMPLE_RATE;
-	audio_spec.format = AUDIO_F32SYS;
+	audio_spec.format = SDL_AUDIO_F32;
 	audio_spec.channels = AUDIO_CHANNEL_COUNT;
-	audio_spec.samples = 2048;	
-	audio_spec.callback = NULL; 
-	audio_spec.userdata = NULL;
+    
+    this->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&audio_spec,nullptr,nullptr);
 
-    if(SDL_OpenAudio(&audio_spec,NULL) < 0) 
+    if(!this->stream) 
     {
         spdlog::error("Failed to open audio {}",SDL_GetError());
     }
@@ -39,20 +26,24 @@ void Playback::init(AudioBuffer& buffer) noexcept
 void Playback::start() noexcept
 {
 	play_audio = true;
-    SDL_PauseAudio(0);
+    SDL_ResumeAudioStreamDevice(stream);
 }
 
 void Playback::stop() noexcept
 {
 	play_audio = false;
-    SDL_PauseAudio(1);
-	SDL_ClearQueuedAudio(dev);
+    SDL_PauseAudioStreamDevice(stream);
+	SDL_ClearAudioStream(stream);
 }
 
 Playback::~Playback()
 {
-    stop();
-    SDL_CloseAudio();
+    if(stream)
+    {
+        // This causes crashes during an assert (i have no idea why).
+        // SDL_DestroyAudioStream(stream);
+        stream = nullptr;
+    }
 }
 
 void push_samples(Playback* playback,AudioBuffer& audio_buffer)
@@ -72,46 +63,13 @@ void Playback::push_samples(AudioBuffer& audio_buffer)
     const u32 buffer_size = audio_buffer.length * sizeof(f32);
 
     // delay execution and let the queue drain
-    while(SDL_GetQueuedAudioSize(dev) > buffer_size)
+    while(SDL_GetAudioStreamQueued(stream) > (int)buffer_size)
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }			
 
-    
-    if(SDL_QueueAudio(dev,audio_buffer.buffer.data(),buffer_size) < 0)
+    if(!SDL_PutAudioStreamData(stream,audio_buffer.buffer.data(),buffer_size))
     {
         printf("Failed to queue audio %s\n",SDL_GetError()); exit(1);
     }
 }
-
-#else
-
-//external handler
-#ifdef AUDIO_ENABLE
-static_assert(false,"no audio frontend defined!");
-#endif
-
-#endif
-
-
-// stub audio playback helpers
-#ifndef AUDIO_ENABLE
-void Playback::start() noexcept
-{
-
-}
-void Playback::stop() noexcept
-{
-
-}
-
-Playback::~Playback() 
-{
-
-}
-
-void Playback::push_samples()
-{
-
-}
-#endif

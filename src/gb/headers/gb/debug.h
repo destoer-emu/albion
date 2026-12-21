@@ -6,7 +6,6 @@
 
 namespace gameboy
 {
-#ifdef DEBUG
 struct GBDebug final : public Debug 
 {
     GBDebug(GB &gb);
@@ -16,10 +15,6 @@ struct GBDebug final : public Debug
     void regs(const std::vector<Token> &args);
     void step(const std::vector<Token> &args);
     void disass(const std::vector<Token> &args);    
-
-
-
-
 
     // overrides
     void change_breakpoint_enable(bool enable) override;
@@ -54,19 +49,4 @@ struct GBDebug final : public Debug
     GB &gb;
 };
 
-#else
-
-struct GBDebug : public Debug 
-{
-    GBDebug(GB &gb) { UNUSED(gb); }
-
-    void change_breakpoint_enable(bool enable) override { UNUSED(enable); }
-    u8 read_mem(uint64_t addr) override { UNUSED(addr); return 0; }
-    
-    void write_mem(u64 addr, u8 v) override { UNUSED(addr); UNUSED(v);  }
-
-    void debug_input() {}
-};
-
-#endif
 }

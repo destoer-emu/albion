@@ -1,5 +1,4 @@
 #pragma once
-#ifdef FRONTEND_SDL
 #include <frontend/input.h>
 #include <frontend/playback.h>
 
@@ -7,7 +6,7 @@
 #ifdef _WIN32
 #include <SDL.H>
 #else
-#include <SDL2/SDL.h>
+#include <SDL3/SDL.h>
 #endif
 
 
@@ -21,7 +20,7 @@ protected:
     // This should setup the playback with an appropiate buffer
     virtual void init(const std::string& filename,Playback& playback) = 0;
     virtual void pass_input_to_core() = 0;
-    virtual void run_frame() = 0;
+    virtual void run_frame(bool paused) = 0;
     virtual void handle_debug() = 0;
     virtual void core_quit() = 0;
     virtual void core_throttle() = 0;
@@ -80,5 +79,3 @@ inline Config get_config(int argc, char* argv[])
 
 
 void start_emu(std::string filename, Config& cfg);
-
-#endif

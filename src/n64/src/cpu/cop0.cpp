@@ -7,62 +7,81 @@ namespace nintendo64
 // see page 151 psuedo code of manual
 void standard_exception(N64& n64, u32 code)
 {
-    // TODO: i think we need to run tests for this LOL
     auto& cop0 = n64.cpu.cop0;
     auto& status = cop0.status;
     auto& cause = cop0.cause;
 
-    if(!status.exl)
+    if(code != beyond_all_repair::COP_UNUSABLE)
     {
-        status.exl = true;
-        cause.exception_code = code;
+        cause.coprocessor_error = 0;
+    }
 
+    cause.exception_code = code;
 
-        if(!in_delay_slot(n64.cpu))
+    const bool double_fault = status.exl;
+
+    // EPC not saved for a double fault
+    if(!double_fault)
+    {
+        if(n64.cpu.branch_delay != branch_delay_state::during)
         {
-            cop0.epc = n64.cpu.pc;
+            cop0.epc = n64.cpu.pc_fetch;
             cause.branch_delay = false;
         }
 
         else
         {
-            cop0.epc = n64.cpu.pc - beyond_all_repair::MIPS_INSTR_SIZE;
+            cop0.epc = n64.cpu.pc_fetch - beyond_all_repair::MIPS_INSTR_SIZE;
             cause.branch_delay = true;
         }
-
-        if(is_set(status.ds,6))
-        {
-            printf("Warning bev set in interrupt\n");
-        }
-
-        // bev goes to uncached
-        const u64 base = is_set(status.ds,6)? 0xFFFF'FFFF'BFC0'0200 : 0xFFFF'FFFF'8000'0000;
-
-        u32 vector = 0;
-
-        switch(code)
-        {
-            // how do we know what kind of tlb refill it is lol
-            case beyond_all_repair::TLBL: vector = 0x0; assert(false); break;
-            case beyond_all_repair::TLBS: vector = 0x080; assert(false); break;
-
-            default: vector = 0x180; break;
-        }
-
-        const u64 target = base + vector; 
-
-        write_pc(n64,target);
-        skip_instr(n64.cpu);   
     }
 
-    // double fault (this should not be technically possible)
     else
     {
-        assert(false);
+        spdlog::debug("Double fault: {:x}",cop0.epc);
     }
+
+
+    status.exl = true;
+
+    if(is_set(status.ds,6))
+    {
+        printf("Warning bev set in interrupt\n");
+    } 
+
+    // bev goes to uncached
+    const u64 base = is_set(status.ds,6)? 0xFFFF'FFFF'BFC0'0200 : 0xFFFF'FFFF'8000'0000;
+
+    u32 vector = 0;
+
+    switch(code)
+    {
+        case beyond_all_repair::TLBL:
+        case beyond_all_repair::TLBS:
+        {
+            // TODO: this is different in 64 bit
+            if(double_fault)
+            {
+                vector = 0x180;
+            }
+
+            else
+            {
+                vector = 0x00;
+            }
+            break;
+        }
+
+        default: vector = 0x180; break;
+    }
+
+    const u64 target = base + vector; 
+
+    write_pc(n64,target);
+    skip_instr(n64.cpu); 
 }
 
-void coprocesor_unusable(N64& n64, u32 number)
+void coprocessor_unusable(N64& n64, u32 number)
 {
     // set coprocessor number, then its just a standard exception
     // with the cop exception code?
@@ -71,10 +90,36 @@ void coprocesor_unusable(N64& n64, u32 number)
     standard_exception(n64,beyond_all_repair::COP_UNUSABLE);
 }
 
-void error_exception(N64& n64, u32 code)
+void bad_vaddr_exception(N64& n64, u64 address, u32 code) 
 {
-    assert(false);
-    UNUSED(n64); UNUSED(code); 
+    n64.cpu.cop0.bad_vaddr = address;
+    standard_exception(n64,code);
+}
+
+enum class address_error
+{
+    load,
+    store,
+};
+
+void address_error_exception(N64& n64, u64 addr, address_error error)
+{
+    n64.cpu.cop0.bad_vaddr = addr;
+
+    switch(error)
+    {
+        case address_error::load:
+        {
+            standard_exception(n64,beyond_all_repair::ADDRESS_LOAD_ERROR);
+            break;
+        }
+
+        case address_error::store:
+        {
+            standard_exception(n64,beyond_all_repair::ADDRESS_STORE_ERROR);
+            break;
+        }
+    }
 }
 
 void check_interrupts(N64 &n64)
@@ -111,7 +156,7 @@ b32 cop0_usable(N64& n64)
     // coprocesor unusable if disabled and not in kernel mode
     if(!status.cu0 && (status.ksu != KERNEL_MODE))
     {
-        coprocesor_unusable(n64,0);
+        coprocessor_unusable(n64,0);
         return false;
     }
 
@@ -125,8 +170,8 @@ void insert_count_event(N64 &n64)
 
     auto& cop0 = n64.cpu.cop0;
 
-    const u32 count = cop0.count;
-    const u32 compare = cop0.compare;
+    const u64 count = cop0.count;
+    const u64 compare = cop0.compare;
 
     
     if(count < compare)
@@ -136,7 +181,7 @@ void insert_count_event(N64 &n64)
 
     else
     {
-        cycles = (u32(0xffffffff) - (compare - count)); 
+        cycles = (u32(0xffff'ffff) - count) + compare; 
     }
 
     const auto event = n64.scheduler.create_event(cycles * 2,n64_event::count);
@@ -164,28 +209,21 @@ void count_intr(N64 &n64)
     set_intr_cop0(n64,COUNT_BIT);
 }
 
-void check_count_intr(N64& n64)
-{
-    auto& cop0 = n64.cpu.cop0;
-
-    //printf("cmp : %x : %x\n",cop0.count,cop0.compare);
-
-    // account for our shoddy timing..
-    if(beyond_all_repair::abs(cop0.count - cop0.compare) <= 20)
-    {
-        cop0.count = cop0.compare;
-        count_intr(n64);        
-    }
-}
-
 void count_event(N64& n64, u32 cycles)
 {
     auto& cop0 = n64.cpu.cop0;
     cop0.count += cycles >> 1;
 
-    check_count_intr(n64);
+    // Not due to an event cancelation it should have tripped
+    // Due to deffered checking it may have overrun a couple of cycles
+    if(!n64.count_cancel)
+    {
+        spdlog::debug("Count {:x} == {:x}",cop0.count,cop0.compare);
+        count_intr(n64);  
+        insert_count_event(n64); 
+    }
 
-    insert_count_event(n64);
+    n64.count_cancel = false;
 }
 
 void mi_intr(N64& n64)
@@ -193,57 +231,77 @@ void mi_intr(N64& n64)
     set_intr_cop0(n64,MI_BIT);
 }
 
-void write_entry_lo(EntryLo& entry_lo, u32 v)
-{
-    entry_lo.pfn = (v >> 6) & 0x00ff'ffff;
-    entry_lo.c = (v >> 3) & 0b11;
-    entry_lo.d = is_set(v,2);
-    entry_lo.v = is_set(v,1);
-    entry_lo.g = is_set(v,0);
-}
-
-u32 read_entry_lo(EntryLo& entry_lo)
+u64 read_entry_lo(EntryLo& entry_lo)
 {
     return (entry_lo.g << 0) | (entry_lo.v << 1) | (entry_lo.d << 2) | 
         (entry_lo.c << 3) | (entry_lo.pfn << 6); 
 }
 
+void write_entry_lo(EntryLo& entry_lo, u64 v)
+{
+    // Apparently this is actually 24 bits?
+    entry_lo.pfn = (v >> 6) & 0xff'ff'ff;
+    entry_lo.c = (v >> 3) & 0x7;
+    entry_lo.d = is_set(v,2);
+    entry_lo.v = is_set(v,1);
+    entry_lo.g = is_set(v,0);
+}
 
-void write_cop0(N64 &n64, u64 v, u32 reg)
+void log_entry_lo(const std::string& TAG,EntryLo& entry_lo)
+{
+    spdlog::trace("{} pfn 0x{:x}, c {}, d {}, v {}, g {}",TAG,entry_lo.pfn,entry_lo.c,entry_lo.d,entry_lo.v,entry_lo.g);
+}
+
+
+
+void write_cop0(N64 &n64, u64 v, u64 reg)
 {
     auto &cpu = n64.cpu;
     auto &cop0 = cpu.cop0;
+
+    // last written value st ored
+    cop0.unused_reg = v;
 
     switch(reg)
     {
         // cycle counter (incremented every other cycle)
         case beyond_all_repair::COUNT:
         {
-            //puts("wrote count");
-
+            n64.count_cancel = true;
             n64.scheduler.remove(n64_event::count,false);
             cop0.count = v;
+
+            spdlog::trace("COP0 count {:x}", cop0.count);
             insert_count_event(n64);
+            n64.count_cancel = false;
             break;
         }
 
         // when this is == count trigger in interrupt
         case beyond_all_repair::COMPARE:
         {
-            //printf("write cmp %x : %x\n",cop0.compare,u32(v));
-
+            n64.count_cancel = true;
             n64.scheduler.remove(n64_event::count);
+            
             cop0.compare = v;
             insert_count_event(n64);
 
             // ip7 in cause is reset when this is written
             deset_intr_cop0(n64,COUNT_BIT);
+            spdlog::trace("COP0 compare {:x}",cop0.compare);
             break;
         }
         
+        case beyond_all_repair::CONTEXT:
+        {
+            cop0.context.pte_base = (v >> 23);
+            break;
+        }
+
         case beyond_all_repair::TAGLO:
         {
             cop0.tagLo = v;
+            spdlog::trace("COP0 tagLo",cop0.tagLo);
             break;
         }
 
@@ -268,7 +326,7 @@ void write_cop0(N64 &n64, u64 v, u32 reg)
 
             status.im = (v >> 8) & 0xff;
 
-            status.ds = (v >> 16) & 0x1ff;
+            status.ds = (v >> 16) & 0b1'0111'0111;
 
             status.re = is_set(v,25);
             status.fr = is_set(v,26);
@@ -280,6 +338,12 @@ void write_cop0(N64 &n64, u64 v, u32 reg)
             status.cu3 = is_set(v,31);
 
 
+            spdlog::trace("COP0 status: ");
+            spdlog::trace("ie {}, exl {}, erl {}, ksu {}",status.ie,status.exl,status.erl,status.ksu);
+            spdlog::trace("ux {}, sx {}, kx {}",status.ux,status.sx,status.kx);
+            spdlog::trace("im {}, ds {}, re {}, fr {}, rp {}",status.im,status.ds,status.re,status.fr,status.rp);
+            spdlog::trace("cu0 {}, cu1 {}, cu2 {}, cu3 {}",status.cu0,status.cu1,status.cu2,status.cu3);
+
             if(status.rp)
             {
                 unimplemented("low power mode");
@@ -290,9 +354,11 @@ void write_cop0(N64 &n64, u64 v, u32 reg)
                 unimplemented("little endian");
             }
 
+            // TODO: we need to cache this inside address translation if it trips
             if((status.ux && status.ksu == 0b10) || (status.sx && status.ksu == 0b01) || (status.kx && status.ksu == 0b00))
             {
-                //unimplemented("64 bit addressing");
+                spdlog::warn("64 bit addressing");
+                // unimplemented("64 bit addressing");
             }
 
             check_interrupts(n64);
@@ -308,6 +374,7 @@ void write_cop0(N64 &n64, u64 v, u32 reg)
 
             // write can only modify lower 2 bits of interrupt pending
             cause.pending = (cause.pending & ~PENDING_MASK)  | ((v >> 8) & PENDING_MASK);
+            spdlog::trace("COP0 Cause pennding: 0x{:x}",cause.pending);
             check_interrupts(n64);
             break;
         }
@@ -315,42 +382,49 @@ void write_cop0(N64 &n64, u64 v, u32 reg)
         case beyond_all_repair::ENTRY_HI:
         {
             auto& entry_hi = cop0.entry_hi;
-            entry_hi.vpn2 = (v >> 13);
             entry_hi.asid = v & 0xff; 
+            entry_hi.vpn2 = (v >> 13) & 0x7'ff'ff'ff;
+            entry_hi.region = (v >> 62) & 0b11;
+            spdlog::trace("COP0 entry_hi asid 0x{:x}, vpn2 0x{:x}, region 0x{:x}",entry_hi.asid,entry_hi.vpn2,entry_hi.region);
             break;
         }
 
         case beyond_all_repair::ENTRY_LO_ZERO:
         {
             write_entry_lo(cop0.entry_lo_zero,v);
+            log_entry_lo("COP0 EntryLoZero",cop0.entry_lo_zero);
             break;
         }
 
         case beyond_all_repair::ENTRY_LO_ONE:
         {
             write_entry_lo(cop0.entry_lo_one,v);
+            log_entry_lo("COP0 EntryLoOne",cop0.entry_lo_one);
             break;
         }
 
         case beyond_all_repair::CONFIG:
         {
-            cop0.config.transfer_mode = (v >> 24 & 0b111);
+            cop0.config.transfer_mode = (v >> 24) & 0b111;
             cop0.config.endianness = is_set(v, 14);
-            cop0.config.cu = is_set(v, 2);
-            cop0.config.k0 = v & 0b11;
+            cop0.config.cu = is_set(v, 3);
+            cop0.config.k0 = v & 0b111;
+            spdlog::trace("COP0 Config transfer mode {}, endianess {}, cu {}, k0 {}",cop0.config.transfer_mode,cop0.config.endianness,cop0.config.cu,cop0.config.k0);
             break;
         }
 
-        case beyond_all_repair::XCONFIG:
+        case beyond_all_repair::XCONTEXT:
         {
-            cop0.xconfig.pte = v >> 32;
+            cop0.xcontext.pte = v >> 33;
+            spdlog::trace("COP0 xcontext pte 0x{:x}",cop0.xcontext.pte);
             break;
         }
 
         case beyond_all_repair::WIRED:
         {
-            cop0.wired = (v >> 5) & 0b11111;
+            cop0.wired = v & 0b111111;
             cop0.random = 31;
+            spdlog::trace("COP0 Wired wire {}, random {}",cop0.wired,cop0.random);
             break;
         }
 
@@ -359,36 +433,35 @@ void write_cop0(N64 &n64, u64 v, u32 reg)
             auto& index = cop0.index;
             index.p = is_set(v,31);
             index.idx = v & 0b111'111;
+            spdlog::trace("COP0 Index p {}, idx {}",index.p,index.idx);
             break;
         }
 
         case beyond_all_repair::PAGE_MASK:
         {
             cop0.page_mask = (v >> 13) & 0xfff;
+            spdlog::trace("COP0 Page mask 0x{:x}",cop0.page_mask);
             break;
         }
 
         case beyond_all_repair::EPC:
         {
             cop0.epc = v;
+            spdlog::trace("COP0 EPC 0x{:x}",cop0.epc);
             break;
         }
 
         case beyond_all_repair::ERROR_EPC:
         {
             cop0.error_epc = v;
-            break;
-        }
-
-        case beyond_all_repair::BAD_VADDR:
-        {
-            cop0.bad_vaddr = v;
+            spdlog::trace("COP0 Error EPC 0x{:x}",cop0.error_epc);
             break;
         }
 
         case beyond_all_repair::LLADDR:
         {
             cop0.load_linked = v;
+            spdlog::trace("COP0 LLADDR 0x{:x}",cop0.load_linked);
             break;   
         }
 
@@ -397,26 +470,37 @@ void write_cop0(N64 &n64, u64 v, u32 reg)
             cop0.watchLo.paddr0 = v >> 3;
             cop0.watchLo.read = is_set(v,1);
             cop0.watchLo.write = is_set(v,0);
+            spdlog::trace("COP0 WATCH_LO paddr0 0x{:x}, read {}, write {}",cop0.watchLo.paddr0,cop0.watchLo.read,cop0.watchLo.write);
             break;
         }
 
         case beyond_all_repair::WATCH_HI:
         {
             cop0.watchHi.paddr1 = v & 0b111;
+            spdlog::trace("COP0 WATCH_HI paddr1 0x{:x}",cop0.watchHi.paddr1);
             break;
+        }
+
+        case beyond_all_repair::PARITY_ERROR:
+        {
+            cop0.parity = v & 0xff;
         }
 
         // read only
         case beyond_all_repair::RANDOM:
         case beyond_all_repair::PRID:
-        case beyond_all_repair::PARITY_ERROR:
         case beyond_all_repair::CACHE_ERROR:
+        case beyond_all_repair::BAD_VADDR:
+        
+        // unused regs (has last written value)
         case 7: case 21: case 22: case 23: case 24: case 25: case 31:
+        {
             break;
+        }
 
         default:
         {
-            printf("unimplemented cop0 write: %s(%d)\n",beyond_all_repair::COP0_NAMES[reg],reg);
+            printf("unimplemented cop0 write: %s(%zd)\n",beyond_all_repair::COP0_NAMES[reg & 31],reg);
             exit(1);
         }
     }
@@ -451,9 +535,9 @@ u64 read_cop0(N64& n64, u32 reg)
             return cop0.watchHi.paddr1 & 0b111;
         }
 
-        case XCONFIG:
+        case XCONTEXT:
         {
-            return (u64) cop0.xconfig.pte << 33 | (cop0.xconfig.r & 0b11) << 31 | cop0.xconfig.bad_vpn << 3;
+            return (u64) cop0.xcontext.pte << 33 | (cop0.xcontext.region & 0b11) << 31 | cop0.xcontext.bad_vpn2 << 4;
         }
 
         case PARITY_ERROR:
@@ -481,7 +565,7 @@ u64 read_cop0(N64& n64, u32 reg)
         case ENTRY_HI:
         {
             auto& entry_hi = cop0.entry_hi;
-            return (entry_hi.asid << 0) | (entry_hi.vpn2 << 13);
+            return (entry_hi.asid << 0) | (u64(entry_hi.vpn2) << 13) | (u64(entry_hi.region) << 62);
         }
 
         case ENTRY_LO_ZERO:
@@ -511,15 +595,10 @@ u64 read_cop0(N64& n64, u32 reg)
 
         case COUNT:
         {
+            n64.count_cancel = true;
             // read out count tick off all the cycles
             n64.scheduler.remove(n64_event::count);
             insert_count_event(n64);
-
-            // fudge counter if there is a pending interrupt to prevent bad scheduling
-            if(cop0.count == cop0.compare && is_set(cop0.cause.pending,COUNT_BIT))
-            {
-                return cop0.count - 1;
-            }
 
             return cop0.count;
         }
@@ -532,13 +611,13 @@ u64 read_cop0(N64& n64, u32 reg)
         case CAUSE:
         {
             auto& cause = cop0.cause;
-            return (cause.exception_code << 2) | (cause.pending  << 8) | (cause.coprocessor_error << 28) | (cause.branch_delay << 31); 
+            return (cause.exception_code << 2) | (cause.pending << 8) | (cause.coprocessor_error << 28) | (cause.branch_delay << 31); 
         }
 
         case CONFIG:
         {
             auto& config = cop0.config;
-            return config.freq << 28 | config.transfer_mode << 24 | 0b1101 << 15 | config.endianness << 14 | 0b11001000110 << 4 | config.cu << 2 | config.k0;
+            return config.freq << 28 | config.transfer_mode << 24 | 0b1101 << 15 | config.endianness << 14 | 0b11001000110 << 4 | config.cu << 3 | config.k0;
         }
 
         case PRID:
@@ -578,6 +657,13 @@ u64 read_cop0(N64& n64, u32 reg)
             return cop0.wired;
         }
 
+        // unused regs
+        case 7: case 21: case 22: case 23: case 24: case 25: case 31:
+        {
+            return cop0.unused_reg;
+        }
+
+
         default:
         {
             spdlog::debug("cop0 unknown: {}\n",reg);
@@ -586,8 +672,17 @@ u64 read_cop0(N64& n64, u32 reg)
     }
 }
 
-void Cop0::updateRandom() {
-    if (--random == 0) random = 31;
+void update_random(Cop0& cop0) 
+{
+    if(cop0.random == cop0.wired)
+    {
+        cop0.random = 31;
+    }
+
+    else
+    {
+        cop0.random = (cop0.random - 1) & 63;
+    }
 }
 
 }

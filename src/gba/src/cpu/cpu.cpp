@@ -216,8 +216,6 @@ void Cpu::exec_instr_no_debug()
     }
 }
 
-
-#ifdef DEBUG
 void Cpu::exec_instr_debug()
 {
     const u32 pc = pc_actual;
@@ -225,13 +223,12 @@ void Cpu::exec_instr_debug()
 	if(debug.breakpoint_hit(pc,v,break_type::execute))
 	{
 		// halt until told otherwhise :)
-		write_log(debug,"[DEBUG] execute breakpoint hit ({:x}:{:x})",pc,v);
+		debug.print_console("execute breakpoint hit ({:x}:{:x})\n",pc,v);
 		debug.halt();
         return;
 	}
     exec_instr_no_debug();
 }
-#endif
 
 // we need to replace this with proper scheduling but its fine for now
 void Cpu::handle_power_state()
@@ -626,7 +623,7 @@ void Cpu::service_interrupt()
     switch_execution_state(false); // switch to arm mode
     cpsr = set_bit(cpsr,7); //set the irq bit to mask interrupts
 
-    write_log(debug,"[irq {:08x}] interrupt flag: {:02x} ",pc_actual,cpu_io.interrupt_flag);
+    spdlog::trace("[irq {:08x}] interrupt flag: {:02x} ",pc_actual,cpu_io.interrupt_flag);
 
     //internal_cycle();
 

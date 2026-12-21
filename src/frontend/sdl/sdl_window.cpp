@@ -1,4 +1,4 @@
-#ifdef FRONTEND_SDL
+
 #include <frontend/sdl/sdl_window.h>
 
 #ifdef GB_ENABLED
@@ -95,23 +95,19 @@ void SDLMainWindow::create_texture(u32 x, u32 y)
 void SDLMainWindow::init_sdl(u32 x, u32 y)
 {
 	// initialize our window
-	window = SDL_CreateWindow("albion",
-		SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,x * 2,y *2,SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL);
-	
-	SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl"); // crashes without this on windows?
+	window = SDL_CreateWindow("albion",x * 2,y *2,SDL_WINDOW_RESIZABLE);
 	
 	// set a render for our window
-	renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+	renderer = SDL_CreateRenderer(window, NULL);
 
 	create_texture(x,y);
-	SDL_GL_SetSwapInterval(1);
 }
 
 void SDLMainWindow::render(const u32* data)
 {
     // do our screen blit
     SDL_UpdateTexture(texture, NULL, data,  4 * X);
-    SDL_RenderCopy(renderer, texture, NULL, NULL);
+    SDL_RenderTexture(renderer, texture, NULL, NULL);
     SDL_RenderPresent(renderer);    	
 }
 
@@ -133,40 +129,41 @@ SDLMainWindow::~SDLMainWindow()
 		SDL_DestroyTexture(texture);
 	}
 
-    SDL_QuitSubSystem(SDL_INIT_EVERYTHING);  
+    SDL_Quit();  
 }
 
+bool window_in_focus(SDL_Window* window)
+{
+	return (SDL_GetWindowFlags(window) & SDL_WINDOW_OCCLUDED) != 0;
+}
 
 void SDLMainWindow::main(std::string filename, b32 start_debug)
 {
-	SDL_GL_SetSwapInterval(1);
-
-	//constexpr uint32_t fps = 60; 
-	//constexpr uint32_t screen_ticks_per_frame = 1000 / fps;
-	//uint64_t next_time = current_time() + screen_ticks_per_frame;
 	init(filename,playback);
 
 	FpsCounter fps_counter;
 
-	UNUSED(start_debug);
-#ifdef DEBUG
 	if(start_debug)
 	{
 		debug_halt();
 	}
-#endif
 
 	playback.start();
 
+	bool throttle = true;
+
     for(;;)
     {
+		const auto start = std::chrono::steady_clock::now();
+
 		fps_counter.reading_start();
 		auto control = input.handle_input(window);
 		
 		pass_input_to_core();
 
-		run_frame();
 
+		run_frame(window_in_focus(window));
+		
 		switch(control)
 		{
 			case emu_control::quit_t:
@@ -177,16 +174,14 @@ void SDLMainWindow::main(std::string filename, b32 start_debug)
 
 			case emu_control::throttle_t:
 			{
-				//SDL_Delay(time_left(next_time));
-				SDL_GL_SetSwapInterval(1);
+				throttle = true;
 				core_throttle();
 				break;
 			}
 
 			case emu_control::unbound_t:
 			{
-				//SDL_Delay(time_left(next_time) / 8);
-				SDL_GL_SetSwapInterval(0);
+				throttle = false;
 				core_unbound();
 				break;
 			}
@@ -200,15 +195,20 @@ void SDLMainWindow::main(std::string filename, b32 start_debug)
 			case emu_control::none_t: break;
 		}
 
-		fps_counter.reading_end();
+		const auto end = std::chrono::steady_clock::now();
+		const s64 elapsed = std::chrono::duration_cast<std::chrono::nanoseconds> (end - start).count();
+		const s64 remain = ((1000'000'000 / 60) - elapsed);
 
+		if(throttle && remain > 0)
+		{
+			SDL_DelayPrecise(remain);
+		}
+
+		fps_counter.reading_end();
 		SDL_SetWindowTitle(window,fmt::format("albion: {:.2f}",fps_counter.get_fps()).c_str());
 
-		//next_time = current_time() + screen_ticks_per_frame;
-		
+
 		// we hit a breakpoint go back to the prompt
 		handle_debug();
     }	
 }
-
-#endif
